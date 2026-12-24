@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import threading
 from pathlib import Path
 
 import yaml
@@ -41,6 +42,7 @@ class State:
 
     def __init__(self, path: Path = DATA / "state.json"):
         self.path = path
+        self._lock = threading.Lock()      # the bot and the scheduled jobs write from different threads
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
 
@@ -48,7 +50,8 @@ class State:
         return self.data.get(key, default)
 
     def set(self, key, value):
-        self.data[key] = value
-        tmp = self.path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(self.data, ensure_ascii=False, indent=1), encoding="utf-8")
-        tmp.replace(self.path)
+        with self._lock:
+            self.data[key] = value
+            tmp = self.path.with_suffix(".tmp")
+            tmp.write_text(json.dumps(self.data, ensure_ascii=False, indent=1), encoding="utf-8")
+            tmp.replace(self.path)

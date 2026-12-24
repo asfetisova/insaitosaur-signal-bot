@@ -9,6 +9,7 @@ DEFAULTS = {
     "quarter_slice": {"months": [4, 10], "day": 2, "time": "10:37"},
     "halfyear_slice": {"months": [1, 7], "day": 2, "time": "10:37"},
     "news": {"time": "09:41"},
+    "chats": {"time": "09:53"},
 }
 
 WEEKDAYS = {"monday": 0, "tuesday": 1, "wednesday": 2, "thursday": 3, "friday": 4, "saturday": 5, "sunday": 6}
@@ -29,6 +30,10 @@ def due(now: dt.datetime, state, sch: dict) -> list[str]:
     news = sch.get("news") or DEFAULTS["news"]
     if now.time() >= _t(news["time"]) and state.get("news_run_date") != today.isoformat():
         out.append("news")
+
+    chats = sch.get("chats") or DEFAULTS["chats"]
+    if now.time() >= _t(chats["time"]) and state.get("chats_run_date") != today.isoformat():
+        out.append("chats")
 
     wd = WEEKDAYS[sch["digest"]["weekday"]]
     start = today - dt.timedelta(days=(today.weekday() - wd) % 7)       # this week's digest day
@@ -58,6 +63,8 @@ def mark(name: str, now: dt.datetime, state, sch: dict) -> None:
         state.set("legal_run_date", today.isoformat())
     elif name == "news":
         state.set("news_run_date", today.isoformat())
+    elif name == "chats":
+        state.set("chats_run_date", today.isoformat())
     elif name == "digest":
         wd = WEEKDAYS[sch["digest"]["weekday"]]
         state.set("digest_sent_for", (today - dt.timedelta(days=(today.weekday() - wd) % 7)).isoformat())

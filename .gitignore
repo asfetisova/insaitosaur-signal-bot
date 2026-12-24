@@ -6,4 +6,5 @@ data/
 __pycache__/
 .pytest_cache/
 .claude/
+telegram_*.json
 .DS_Store

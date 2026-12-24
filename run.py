@@ -8,6 +8,8 @@
     python run.py graveyard [--dry-run]   graveyard reminders now (revisit dates + full list)
     python run.py launches [--dry-run]    quarterly launches review now
     python run.py news [--dry-run]        scan news feeds now (dry run shows feeds, picks and rejected ones)
+    python run.py chats --dry-run [--days=7]   candidates from work chat exports, nothing is sent or saved
+    python run.py chat-digest --dry-run       next Thursday digest of chat signals, nothing is sent
     python run.py undo-legal 2026-11-19   move that day's auto-pulled signals to Notion trash (asks first)
     python run.py undo-news 2026-12-14    the same for that day's signals pulled from news
     python run.py move-ids [--dry-run]    old records: BOT-0001 from the title → index column, fill «Кто внёс» (asks first)
@@ -20,7 +22,7 @@ import logging
 import sys
 from zoneinfo import ZoneInfo
 
-from app import digest, legal_watch, news_watch, reminders
+from app import chat_digest, chat_watch, digest, legal_watch, news_watch, reminders
 from app.config import DATA, State, load_config
 from app.notion import Notion
 from app.signals import SignalStore
@@ -195,6 +197,25 @@ async def one_off(cmd: str, cfg, dry: bool):
             return
         rep = await asyncio.to_thread(news_watch.run, cfg, store, State(), llm, dry)
         await out("Мониторинг новостей:\n" + (html_escape("\n".join(rep)) or "новых сигналов нет"))
+    elif cmd == "chats":
+        if not dry:
+            print("Карточки из чатов присылает сам бот по расписанию. Вручную только проба: run.py chats --dry-run")
+            return
+        days = next((int(a.split("=")[1]) for a in sys.argv if a.startswith("--days=")), None)
+        res = await asyncio.to_thread(chat_watch.scan, cfg, State(), llm, store.clusters(), days)
+        for c in res["cards"]:
+            s = c["signal"]
+            print(f"✅ ({s['cluster'] or 'без кластера'}) {s['title']}\n   {s['observation']}\n   Почему: {s['why']}\n   {s['source']}")
+        print("\n".join(res["notes"]) or f"Кандидатов: {len(res['cards'])}.")
+    elif cmd == "chat-digest":
+        if not dry:
+            print("Дайджест из чатов публикует сам бот по четвергам. Вручную только проба: run.py chat-digest --dry-run")
+            return
+        items, left = await asyncio.to_thread(chat_digest.ChatDigest(cfg, store, State(), llm).build)
+        for i in items:
+            print("✅" if i["url"] else "❔ не проверен:", i["title"])
+        print("\n" + "".join(chat_digest.render(items, dt.date.today())) if items else "Публиковать нечего.")
+        print(f"Не поместилось: {left}.")
     elif cmd == "digest":
         kind = next((a.split("=")[1] for a in sys.argv if a.startswith("--period=")), "week")
         days = next((int(a.split("=")[1]) for a in sys.argv if a.startswith("--days=")), None)
@@ -247,6 +268,10 @@ def serve(cfg):
     tz = ZoneInfo(cfg["timezone"])
     from app.tg import request, send as tg_send
     app = Application.builder().token(cfg["secrets"]["telegram"]).request(request()).build()
+    cards = chat_watch.ChatCards(cfg, store, state)
+    cards.register(app)          # before SignalBot: it takes every other button
+    weekly = chat_digest.ChatDigest(cfg, store, state, llm)
+    weekly.register(app)
     SignalBot(cfg, store, llm).register(app)
     admin = cfg["telegram"].get("admin_chat_id")
     sch = cfg["schedule"]
@@ -264,6 +289,9 @@ def serve(cfg):
         rep = await asyncio.to_thread(news_watch.run, cfg, store, state, llm)
         if rep:
             await notify(ctx, "<b>Мониторинг новостей</b>:\n" + html_escape("\n".join(rep)))
+
+    async def chats_job(ctx):
+        await notify(ctx, html_escape("\n".join(await cards.run(ctx.bot, llm))))
 
     async def digest_job(ctx):
         await digest.send(ctx.bot, cfg, store, llm)
@@ -285,6 +313,7 @@ def serve(cfg):
 
     from app import schedule
     tasks = {"legal": ("автоподтяжка", legal_job), "news": ("мониторинг новостей", news_job),
+             "chats": ("сигналы из чатов", chats_job),
              "digest": ("дайджест", digest_job),
              "graveyard": ("кладбище", graveyard_job), "graveyard_full": ("пересмотр кладбища", graveyard_full_job),
              "launches": ("разбор запусков", launches_job),
@@ -308,8 +337,20 @@ def serve(cfg):
                     await notify(ctx, f"⚠️ Ошибка в задаче «{title}», буду повторять каждые 15 минут: "
                                       f"{html_escape(str(e))[:400]}")
 
+    async def chat_digest_tick(ctx):
+        now = dt.datetime.now(tz).replace(tzinfo=None)
+        try:
+            await weekly.tick(ctx.bot, now)
+        except Exception as e:
+            log.exception("дайджест из чатов")
+            if ("chat_digest", now.date()) not in warned:
+                warned.add(("chat_digest", now.date()))
+                await notify(ctx, f"⚠️ Ошибка в дайджесте из чатов, буду повторять каждые 15 минут: "
+                                  f"{html_escape(str(e))[:400]}")
+
     # every 15 minutes, first check a minute after start: catches up what was missed while the Mac was off
     app.job_queue.run_repeating(tick, interval=900, first=60, name="tick")
+    app.job_queue.run_repeating(chat_digest_tick, interval=900, first=90, name="chat_digest")
     log.info("Бот запущен. Остановить: Ctrl+C")
     # bootstrap_retries=-1: if the Mac wakes up without internet, keep retrying
     # instead of exiting; close_loop=False lets main() start again after a crash
@@ -345,7 +386,7 @@ def main():
         sys.exit(undo_legal(cfg, args[1], "batch_news"))
     if cmd == "move-ids":
         sys.exit(move_ids(cfg, dry))
-    if cmd in ("legal", "news", "digest", "graveyard", "launches"):
+    if cmd in ("legal", "news", "chats", "chat-digest", "digest", "graveyard", "launches"):
         return asyncio.run(one_off(cmd, cfg, dry))
     sys.exit(__doc__)
 
